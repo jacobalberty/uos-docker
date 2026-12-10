@@ -1,0 +1,14 @@
+# UniFi OS 5.x only: prepare the upgrade to 6.x the way Ubiquiti's installer does in the old
+# container (`uof-updater -t top`). Runs in the background and never fails the boot.
+[Unit]
+Description=Pre-stage packages for the UniFi OS 6 upgrade
+After=unifi-core.service network-online.target
+ConditionPathExists=/usr/lib/uos-docker/migrate60/uof-updater
+ConditionPathExists=!/persistent/dpkg/trixie/.cache-complete
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/uos-migrate60-prestage
+
+[Install]
+WantedBy=multi-user.target

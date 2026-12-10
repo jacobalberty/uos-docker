@@ -1,0 +1,72 @@
+name: Publish installer migration files
+
+# Publishes ghcr.io/<owner>/uosserver-assets:<ASSETS_VERSION> (multi-arch, FROM scratch) with the
+# files Ubiquiti's installer copies into the container when upgrading UniFi OS 5 -> 6, taken from
+# the installer pinned in migration-assets.env (see .github/scripts/extract-installer-assets.py).
+# The Dockerfile copies them into every image. Does nothing when the tag already exists.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Already published?
+        id: check
+        run: |
+          set -euo pipefail
+          . ./migration-assets.env
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/uosserver-assets"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "version=$ASSETS_VERSION" >> "$GITHUB_OUTPUT"
+          if err=$(docker buildx imagetools inspect "$image:$ASSETS_VERSION" 2>&1 >/dev/null); then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif grep -qiE 'not found|manifest unknown|name unknown|404' <<<"$err"; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "registry lookup failed: $err" >&2
+            exit 1
+          fi
+      - name: Extract from the installers
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          . ./migration-assets.env
+          ctx="$RUNNER_TEMP/assets"
+          for arch in amd64 arm64; do
+            url_var="ASSETS_${arch^^}_URL"; sha_var="ASSETS_${arch^^}_SHA256"
+            [[ ${!url_var} == https://fw-download.ubnt.com/* ]]
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/installer" "${!url_var}"
+            echo "${!sha_var}  $RUNNER_TEMP/installer" | sha256sum -c -
+            python3 -I .github/scripts/extract-installer-assets.py "$RUNNER_TEMP/installer" "$ctx/$arch"
+            rm "$RUNNER_TEMP/installer"
+          done
+          # shellcheck disable=SC2016 # ${TARGETARCH} is for the Dockerfile
+          printf '%s\n' 'FROM scratch' 'ARG TARGETARCH' 'COPY ${TARGETARCH}/ /' > "$ctx/Dockerfile"
+      - uses: docker/setup-buildx-action@v4
+        if: steps.check.outputs.exists == 'false'
+      - uses: docker/build-push-action@v7
+        if: steps.check.outputs.exists == 'false'
+        with:
+          context: ${{ runner.temp }}/assets
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ${{ steps.check.outputs.image }}:${{ steps.check.outputs.version }}
+          labels: |
+            org.opencontainers.image.title=uosserver-assets
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.check.outputs.version }}

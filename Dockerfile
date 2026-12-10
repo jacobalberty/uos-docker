@@ -2,13 +2,22 @@
 #
 # The base image is Ubiquiti's own `uosserver` image, extracted from their installer by
 # .github/workflows/uosserver.yml and published as ghcr.io/<owner>/uosserver:<version>.
-# This layer only adapts it to run under Docker (systemd as PID 1; see docker-entrypoint.sh).
+# The migration files from the installer (migration-assets.env) come from
+# ghcr.io/<owner>/uosserver-assets:<version>, published by .github/workflows/assets.yml.
+# This layer only adapts it to run under Docker; docker-entrypoint.sh hands over to Ubiquiti's
+# own entrypoint.
 ARG UOS_VERSION
+ARG ASSETS_VERSION
+ARG ASSETS_IMAGE=ghcr.io/jacobalberty/uosserver-assets
+FROM ${ASSETS_IMAGE}:${ASSETS_VERSION} AS assets
+
 FROM ghcr.io/jacobalberty/uosserver:${UOS_VERSION}
 
 # Repeat the ARG: build args do not carry across FROM.
 ARG UOS_VERSION
 
+# What Ubiquiti's installer passes to the container (plus FIRMWARE_PLATFORM and UOS_UUID, which
+# docker-entrypoint.sh works out at runtime), and our certificate defaults.
 ENV container="docker" \
     APP_MODEL="UOSSERVER" \
     PRODUCT_NAME="UniFi OS Server" \
@@ -25,9 +34,14 @@ STOPSIGNAL SIGRTMIN+3
 RUN systemctl mask getty.target getty@.service serial-getty@.service \
         console-getty.service container-getty@.service
 
+COPY --from=assets /migrate60/ /usr/lib/uos-docker/migrate60/
 COPY systemd/unifi.service.d/ /etc/systemd/system/unifi.service.d/
+COPY systemd/system/ /etc/systemd/system/
 COPY docker-entrypoint.sh /usr/local/sbin/uos-entrypoint
 COPY import-cert.sh /usr/local/sbin/uos-import-cert
-RUN chmod 0755 /usr/local/sbin/uos-entrypoint /usr/local/sbin/uos-import-cert
+COPY migrate60-prestage.sh /usr/local/sbin/uos-migrate60-prestage
+RUN chmod 0755 /usr/local/sbin/uos-entrypoint /usr/local/sbin/uos-import-cert \
+        /usr/local/sbin/uos-migrate60-prestage \
+    && systemctl enable uos-migrate60-prestage.service
 
 ENTRYPOINT ["/usr/local/sbin/uos-entrypoint"]
