@@ -94,6 +94,7 @@ jobs:
   # Boot the image natively on each architecture: first as an upgrade from the published
   # `latest`, then again on the same state, and check that UniFi OS and the Network app answer.
   smoke:
+    name: smoke (${{ matrix.arch }})
     needs: build
     if: ${{ !cancelled() }}
     strategy:
