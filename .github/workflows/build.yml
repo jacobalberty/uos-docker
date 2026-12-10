@@ -1,7 +1,18 @@
 name: Checks
 
+# On every PR: lint, make sure the uosserver base image for uos-version.env exists (extracting it
+# if this PR bumps the version), build the image for both architectures, and boot it on each
+# architecture to check that UniFi OS actually comes up (.github/scripts/smoke-test.sh).
+#
+# `build` and `smoke` always finish with a real result: they fail, rather than being skipped,
+# when lint or the base-image extraction failed, so they can be required status checks.
+
 on:
   pull_request:
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck docker-entrypoint.sh .github/scripts/*.sh
+        run: shellcheck docker-entrypoint.sh import-cert.sh .github/scripts/*.sh
       - name: uos-version.env is well formed
         run: |
           set -euo pipefail
@@ -25,9 +36,30 @@ jobs:
             [[ ${!s} =~ ^[0-9a-f]{64}$ ]]
           done
 
+  # A version bump needs ghcr.io/<owner>/uosserver:<new version> before anything can build.
+  # Extract it now instead of after merge (a no-op when the tag exists). It is Ubiquiti's image
+  # for that version, checksum-verified, so publishing it from a PR is the same as from main.
+  # Only for branches in this repo: a fork's token cannot push packages.
+  base:
+    needs: lint
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/uosserver.yml
+    permissions:
+      contents: read
+      packages: write
+
   build:
+    needs: [lint, base]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.base.outputs.version }}
+      present: ${{ steps.base.outputs.present }}
     steps:
+      - name: Prerequisites
+        run: |
+          [ "${{ needs.lint.result }}" = success ] || { echo "::error::lint did not pass"; exit 1; }
+          [ "${{ needs.base.result }}" != failure ] || { echo "::error::extracting the uosserver base image failed"; exit 1; }
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
@@ -36,17 +68,20 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Does the base image exist yet?
+      - name: Does the base image exist?
         id: base
         run: |
           . ./uos-version.env
           echo "version=$UOS_VERSION" >> "$GITHUB_OUTPUT"
-          # A version-bump PR cannot build: its base image is only extracted after merge.
           if docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/uosserver:$UOS_VERSION" >/dev/null 2>&1; then
             echo "present=true" >> "$GITHUB_OUTPUT"
-          else
+          elif [ "${{ needs.base.result }}" = skipped ]; then
+            # fork PR bumping the version: nothing could extract the base image
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::uosserver:$UOS_VERSION is not published yet; skipping the image build (it is extracted on merge)."
+            echo "::warning::uosserver:$UOS_VERSION is not published and cannot be extracted from a fork; image not built or tested."
+          else
+            echo "::error::uosserver:$UOS_VERSION is missing although the base job ran"
+            exit 1
           fi
       - uses: docker/build-push-action@v7
         if: steps.base.outputs.present == 'true'
@@ -55,3 +90,50 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: false
           build-args: UOS_VERSION=${{ steps.base.outputs.version }}
+
+  # Boot the image natively on each architecture: first as an upgrade from the published
+  # `latest`, then again on the same state, and check that UniFi OS and the Network app answer.
+  smoke:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Prerequisites
+        run: |
+          [ "${{ needs.build.result }}" = success ] || { echo "::error::build did not pass"; exit 1; }
+      - uses: actions/checkout@v7
+        if: needs.build.outputs.present == 'true'
+      - name: Free disk space
+        if: needs.build.outputs.present == 'true'
+        # base + seed images are ~5 GB each unpacked; the runner images ship ~25 GB we do not use
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: docker/login-action@v4
+        if: needs.build.outputs.present == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build
+        if: needs.build.outputs.present == 'true'
+        run: docker build --build-arg UOS_VERSION=${{ needs.build.outputs.version }} -t uos-docker:smoke .
+      - name: Boot test
+        if: needs.build.outputs.present == 'true'
+        run: |
+          seed="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/uos-docker:latest"
+          if docker pull -q "$seed"; then
+            .github/scripts/smoke-test.sh uos-docker:smoke "$seed"
+          else
+            echo "::warning::could not pull $seed; testing a first boot only"
+            .github/scripts/smoke-test.sh uos-docker:smoke
+          fi
