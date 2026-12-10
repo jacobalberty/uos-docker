@@ -22,9 +22,26 @@ Ubiquiti does not publish a Docker image, only an installer. Two stages turn it 
 
 ```
 update.yml   daily: Ubiquiti API -> PR editing uos-version.env
+build.yml    on every PR: lint, uosserver.yml (if version is new), build amd64+arm64, boot test
    merge
 publish.yml  on every push to main:  uosserver.yml (if version is new)  ->  build + push uos-docker
 ```
+
+### PR checks
+
+`build.yml` (Checks) runs on every pull request:
+
+- **lint**: shellcheck and a sanity check of `uos-version.env`.
+- **base**: extracts the `uosserver` base image when the PR bumps the version, so a version
+  bump is built and tested *before* it is merged. The image is Ubiquiti's, checksum-verified, so
+  publishing it from a PR is the same as from `main`. Skipped for PRs from forks.
+- **build**: builds the image for amd64 and arm64.
+- **smoke (amd64 / arm64)**: on a native runner per architecture, `.github/scripts/smoke-test.sh`
+  boots the image the way `compose.example.yaml` runs it, as an upgrade from the published
+  `latest`, then stops it and boots it again on the same state. Each boot must reach systemd
+  `running` with the UniFi OS API and the Network application answering; on failure it prints
+  the failed units and the journal. Run it locally with
+  `.github/scripts/smoke-test.sh <image> [<seed-image>]`.
 
 ## Tags
 
@@ -87,6 +104,7 @@ Notes:
 
 - Add a `PAT` secret (contents + pull requests: write) so the update PRs trigger the checks. Without
   it, enable Settings > Actions > "Allow GitHub Actions to create and approve pull requests".
+- Make `lint`, `build`, `smoke (amd64)` and `smoke (arm64)` required status checks on `main`.
 - Run `Extract uosserver base image` manually once to validate the extraction before relying on it.
 
 ## Credits
