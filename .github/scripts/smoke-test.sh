@@ -117,8 +117,19 @@ boot() {
   fi
 }
 
+# informational: the 5.x pre-stage for the 6.x upgrade (uof-updater -t top) is best effort
+report_prestage() {
+  in_container systemctl cat uos-migrate60-prestage.service >/dev/null 2>&1 || return 0
+  echo "uos-migrate60-prestage: $(in_container systemctl show -p ActiveState,SubState,Result --value uos-migrate60-prestage.service | paste -sd/)"
+  in_container journalctl -u uos-migrate60-prestage --no-pager -o cat 2>/dev/null | tail -n 5 | sed 's/^/  /'
+  in_container test -e /persistent/dpkg/trixie/.cache-complete && echo "  /persistent/dpkg/trixie/.cache-complete present"
+  in_container test -e /persistent/.migrated60 && echo "  /persistent/.migrated60 present (5 -> 6 migration done)"
+  return 0
+}
+
 stop() {
   local code
+  report_prestage
   SECONDS=0
   docker stop -t 180 "$name" >/dev/null
   code=$(docker inspect -f '{{.State.ExitCode}}' "$name")
