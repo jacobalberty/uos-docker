@@ -8,6 +8,7 @@ set -u
 assets=/usr/lib/uos-docker/migrate60
 dest=/persistent/migrate60
 
+# shellcheck source=/dev/null
 . /etc/os-release
 if [ "${VERSION_CODENAME:-}" != bullseye ]; then
     exit 0
