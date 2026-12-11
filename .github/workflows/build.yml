@@ -1,8 +1,10 @@
 name: Checks
 
-# On every PR: lint, make sure the uosserver base image for uos-version.env exists (extracting it
-# if this PR bumps the version), build the image for both architectures, and boot it on each
-# architecture to check that UniFi OS actually comes up (.github/scripts/smoke-test.sh).
+# On every PR: lint, make sure the uosserver base image for uos-version.env and the installer
+# migration files for migration-assets.env exist (publishing them if not), build the image for
+# both architectures, and boot it on each architecture as an upgrade from the published `latest`
+# to check that UniFi OS comes up and keeps its data (.github/scripts/smoke-test.sh). The amd64
+# run also reports what changed in Ubiquiti's base image (.github/scripts/vendor-diff.sh).
 #
 # `build` and `smoke` always finish with a real result: they fail, rather than being skipped,
 # when lint or the base-image extraction failed, so they can be required status checks.
@@ -24,16 +26,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: shellcheck
-        run: shellcheck docker-entrypoint.sh import-cert.sh .github/scripts/*.sh
-      - name: uos-version.env is well formed
+        run: shellcheck docker-entrypoint.sh import-cert.sh migrate60-prestage.sh .github/scripts/*.sh
+      - name: uos-version.env and migration-assets.env are well formed
         run: |
           set -euo pipefail
-          . ./uos-version.env
-          [[ $UOS_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          for a in AMD64 ARM64; do
-            u=UOS_${a}_URL; s=UOS_${a}_SHA256
-            [[ ${!u} == https://fw-download.ubnt.com/* ]]
-            [[ ${!s} =~ ^[0-9a-f]{64}$ ]]
+          for f in UOS:uos-version.env ASSETS:migration-assets.env; do
+            p=${f%%:*}
+            # shellcheck disable=SC1090
+            . "./${f#*:}"
+            v=${p}_VERSION; [[ ${!v} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            for a in AMD64 ARM64; do
+              u=${p}_${a}_URL; s=${p}_${a}_SHA256
+              [[ ${!u} == https://fw-download.ubnt.com/* ]]
+              [[ ${!s} =~ ^[0-9a-f]{64}$ ]]
+            done
           done
 
   # A version bump needs ghcr.io/<owner>/uosserver:<new version> before anything can build.
@@ -48,18 +54,28 @@ jobs:
       contents: read
       packages: write
 
+  assets:
+    needs: lint
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/assets.yml
+    permissions:
+      contents: read
+      packages: write
+
   build:
-    needs: [lint, base]
+    needs: [lint, base, assets]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.base.outputs.version }}
+      assets: ${{ steps.base.outputs.assets }}
       present: ${{ steps.base.outputs.present }}
     steps:
       - name: Prerequisites
         run: |
           [ "${{ needs.lint.result }}" = success ] || { echo "::error::lint did not pass"; exit 1; }
           [ "${{ needs.base.result }}" != failure ] || { echo "::error::extracting the uosserver base image failed"; exit 1; }
+          [ "${{ needs.assets.result }}" != failure ] || { echo "::error::publishing the installer migration files failed"; exit 1; }
       - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
@@ -68,19 +84,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Does the base image exist?
+      - name: Do the base and migration-file images exist?
         id: base
         run: |
           . ./uos-version.env
+          . ./migration-assets.env
           echo "version=$UOS_VERSION" >> "$GITHUB_OUTPUT"
-          if docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/uosserver:$UOS_VERSION" >/dev/null 2>&1; then
+          echo "assets=$ASSETS_VERSION" >> "$GITHUB_OUTPUT"
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          if docker buildx imagetools inspect "ghcr.io/$owner/uosserver:$UOS_VERSION" >/dev/null 2>&1 \
+             && docker buildx imagetools inspect "ghcr.io/$owner/uosserver-assets:$ASSETS_VERSION" >/dev/null 2>&1; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           elif [ "${{ needs.base.result }}" = skipped ]; then
-            # fork PR bumping the version: nothing could extract the base image
+            # fork PR bumping a version: nothing could publish the missing image
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::uosserver:$UOS_VERSION is not published and cannot be extracted from a fork; image not built or tested."
+            echo "::warning::uosserver:$UOS_VERSION or uosserver-assets:$ASSETS_VERSION is not published and cannot be from a fork; image not built or tested."
           else
-            echo "::error::uosserver:$UOS_VERSION is missing although the base job ran"
+            echo "::error::uosserver:$UOS_VERSION or uosserver-assets:$ASSETS_VERSION is missing although the jobs publishing them ran"
             exit 1
           fi
       - uses: docker/build-push-action@v7
@@ -89,10 +109,14 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: false
-          build-args: UOS_VERSION=${{ steps.base.outputs.version }}
+          build-args: |
+            UOS_VERSION=${{ steps.base.outputs.version }}
+            ASSETS_VERSION=${{ steps.base.outputs.assets }}
+            ASSETS_IMAGE=ghcr.io/${{ github.repository_owner }}/uosserver-assets
 
   # Boot the image natively on each architecture: first as an upgrade from the published
-  # `latest`, then again on the same state, and check that UniFi OS and the Network app answer.
+  # `latest`, then again on the same state; UniFi OS and the Network app must answer and data
+  # written by the seed must survive.
   smoke:
     name: smoke (${{ matrix.arch }})
     needs: build
@@ -127,14 +151,26 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build
         if: needs.build.outputs.present == 'true'
-        run: docker build --build-arg UOS_VERSION=${{ needs.build.outputs.version }} -t uos-docker:smoke .
-      - name: Boot test
+        run: |
+          docker build -t uos-docker:smoke \
+            --build-arg UOS_VERSION=${{ needs.build.outputs.version }} \
+            --build-arg ASSETS_VERSION=${{ needs.build.outputs.assets }} \
+            --build-arg "ASSETS_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/uosserver-assets" .
+      - name: Pull the published image to upgrade from
+        id: seed
         if: needs.build.outputs.present == 'true'
         run: |
           seed="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/uos-docker:latest"
           if docker pull -q "$seed"; then
-            .github/scripts/smoke-test.sh uos-docker:smoke "$seed"
+            echo "image=$seed" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::could not pull $seed; testing a first boot only"
-            .github/scripts/smoke-test.sh uos-docker:smoke
           fi
+      - name: What changed in Ubiquiti's image
+        if: matrix.arch == 'amd64' && steps.seed.outputs.image != ''
+        run: .github/scripts/vendor-diff.sh "${{ steps.seed.outputs.image }}" uos-docker:smoke | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Boot test
+        if: needs.build.outputs.present == 'true'
+        run: |
+          seed='${{ steps.seed.outputs.image }}'
+          .github/scripts/smoke-test.sh uos-docker:smoke ${seed:+"$seed"}

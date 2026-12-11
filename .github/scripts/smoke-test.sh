@@ -9,7 +9,10 @@
 #
 # "Healthy" means: systemd reaches `running` (not `degraded`), unifi-core answers on
 # https://127.0.0.1/api/system, and the Network application answers through the console's proxy.
-# On failure the container's logs, failed units and journal are printed.
+# After the first healthy boot, markers are written to the Network app's MongoDB (in a database of
+# their own: on a console that is not set up, the Network app clears its own on start) and Postgres;
+# every later boot must still have them and the inform address (UOS_SYSTEM_IP), so an upgrade that
+# loses or orphans data fails. On failure the container's logs, failed units and journal are printed.
 set -euo pipefail
 
 image=${1:?usage: smoke-test.sh <image> [<seed-image>]}
@@ -66,6 +69,34 @@ wait_healthy() {
   done
 }
 
+marker="uos-docker-smoke-$$"
+
+write_markers() {
+  in_container mongo --quiet --port 27117 uosdocker_smoke --eval "db.marker.insert({marker: '$marker'})" >/dev/null
+  in_container runuser -u postgres -- psql -qc "CREATE TABLE uosdocker_smoke AS SELECT '$marker'::text AS marker"
+  echo "wrote data markers"
+}
+
+check_markers() {
+  local ok=0
+  if in_container mongo --quiet --port 27117 uosdocker_smoke --eval "db.marker.count({marker: '$marker'})" 2>/dev/null | grep -qx 1; then
+    echo "Network database marker: present"
+  else
+    echo "::error::Network database marker is missing: the Network app's data did not survive"; ok=1
+  fi
+  if [ "$(in_container runuser -u postgres -- psql -tAc 'SELECT marker FROM uosdocker_smoke' 2>/dev/null)" = "$marker" ]; then
+    echo "Postgres marker: present"
+  else
+    echo "::error::Postgres marker is missing: UniFi OS's database did not survive"; ok=1
+  fi
+  if in_container grep -qx 'system_ip=127.0.0.1' /usr/lib/unifi/data/system.properties; then
+    echo "inform address: applied"
+  else
+    echo "::error::system_ip=127.0.0.1 (UOS_SYSTEM_IP) is not in the Network app's system.properties"; ok=1
+  fi
+  return $ok
+}
+
 diagnose() {
   echo "::group::container logs"; docker logs "$name" 2>&1 | tail -n 100 || true; echo "::endgroup::"
   echo "::group::failed units"; in_container systemctl --failed --no-pager 2>&1 || true; echo "::endgroup::"
@@ -86,8 +117,19 @@ boot() {
   fi
 }
 
+# informational: the 5.x pre-stage for the 6.x upgrade (uof-updater -t top) is best effort
+report_prestage() {
+  in_container systemctl cat uos-migrate60-prestage.service >/dev/null 2>&1 || return 0
+  echo "uos-migrate60-prestage: $(in_container systemctl show -p ActiveState,SubState,Result --value uos-migrate60-prestage.service | paste -sd/)"
+  in_container journalctl -u uos-migrate60-prestage --no-pager -o cat 2>/dev/null | tail -n 5 | sed 's/^/  /'
+  in_container test -e /persistent/dpkg/trixie/.cache-complete && echo "  /persistent/dpkg/trixie/.cache-complete present"
+  in_container test -e /persistent/.migrated60 && echo "  /persistent/.migrated60 present (5 -> 6 migration done)"
+  return 0
+}
+
 stop() {
   local code
+  report_prestage
   SECONDS=0
   docker stop -t 180 "$name" >/dev/null
   code=$(docker inspect -f '{{.State.ExitCode}}' "$name")
@@ -99,12 +141,14 @@ stop() {
   docker rm "$name" >/dev/null
 }
 
+seeded=
 if [ -n "$seed" ]; then
   SECONDS=0
   echo "--- seed state: $seed"
   start "$seed"
-  if wait_healthy; then
+  if wait_healthy && write_markers; then
     stop
+    seeded=yes
   else
     echo "::warning::seed image $seed did not come up; testing $image from an empty state instead"
     docker rm -f "$name" >/dev/null
@@ -112,8 +156,14 @@ if [ -n "$seed" ]; then
   fi
 fi
 
-boot "$image" "$([ -n "$seed" ] && echo "upgrade boot" || echo "first boot")"
+boot "$image" "$([ -n "$seeded" ] && echo "upgrade boot" || echo "first boot")"
+if [ -n "$seeded" ]; then
+  check_markers || { diagnose; exit 1; }
+else
+  write_markers
+fi
 stop
 boot "$image" "restart on existing state"
+check_markers || { diagnose; exit 1; }
 stop
 echo "smoke test passed: $image"
