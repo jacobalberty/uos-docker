@@ -3,7 +3,7 @@ name: Publish
 # Every merge to main publishes ghcr.io/<owner>/uos-docker:
 #   first build of a UniFi OS version   -> <version>            (e.g. 5.1.42)
 #   each later merge on that version    -> <version>-<n>        (5.1.42-1, 5.1.42-2, ...)
-# plus `latest`, and a git tag + GitHub release with the same name. The base uosserver image is extracted first if this version is new.
+# plus floating `<major>.<minor>`, `<major>` and `latest` tags, and a git tag + GitHub release with the same name. The base uosserver image is extracted first if this version is new.
 
 on:
   push:
@@ -51,6 +51,8 @@ jobs:
           echo "version=$UOS_VERSION" >> "$GITHUB_OUTPUT"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "major=${UOS_VERSION%%.*}" >> "$GITHUB_OUTPUT"
+          echo "minor=${UOS_VERSION%.*}" >> "$GITHUB_OUTPUT"
           echo "Publishing $image:$tag"
 
       - uses: docker/build-push-action@v7
@@ -65,6 +67,8 @@ jobs:
             ASSETS_IMAGE=ghcr.io/${{ github.repository_owner }}/uosserver-assets
           tags: |
             ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag }}
+            ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.minor }}
+            ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.major }}
             ${{ steps.tag.outputs.image }}:latest
           labels: |
             org.opencontainers.image.title=uos-docker

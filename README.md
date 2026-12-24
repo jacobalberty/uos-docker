@@ -65,7 +65,15 @@ Every merge to `main` publishes `ghcr.io/jacobalberty/uos-docker`:
 | the one after | `5.1.42-2` |
 | first build of the next UniFi OS version | `5.1.43` |
 
-`latest` always points at the newest build. Pin a full tag in production.
+Each build also moves these tags:
+
+| Tag | Points at |
+|---|---|
+| `6.0` | the newest 6.0.x build |
+| `6` | the newest 6.x build |
+| `latest` | the newest build |
+
+Use `6` or `6.0` to pick up updates when you pull, or a full tag to control each upgrade.
 
 ## Running
 

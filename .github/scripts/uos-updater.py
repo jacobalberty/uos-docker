@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite uos-version.env with the latest UniFi OS Server release.
+"""Rewrite uos-version.env (and the compose example's major tag) with the latest UniFi OS Server release.
 
 Queries Ubiquiti's firmware API for the release channel of both architectures,
 records the version plus each installer's download URL and SHA-256, and prints
@@ -19,6 +19,8 @@ API = (
 )
 PLATFORMS = {"AMD64": "linux-x64", "ARM64": "linux-arm64"}
 OUT = "uos-version.env"
+COMPOSE = "compose.example.yaml"
+IMAGE = re.compile(r"(image: ghcr\.io/jacobalberty/uos-docker:)[\w.-]+")
 
 
 def latest(platform: str) -> dict:
@@ -55,8 +57,15 @@ def main() -> int:
     for arch, f in found.items():
         lines.append(f"UOS_{arch}_URL={f['url']}")
         lines.append(f"UOS_{arch}_SHA256={f['sha256']}")
+    major = version.split(".")[0]
+    with open(COMPOSE) as fh:
+        compose, count = IMAGE.subn(rf"\g<1>{major}", fh.read())
+    if count != 1:
+        raise RuntimeError(f"expected one uos-docker image in {COMPOSE}, found {count}")
     with open(OUT, "w") as fh:
         fh.write("\n".join(lines) + "\n")
+    with open(COMPOSE, "w") as fh:
+        fh.write(compose)
     print(version)
     return 0
 

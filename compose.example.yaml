@@ -1,7 +1,7 @@
 # Example: UniFi OS Server on its own LAN address. Adjust the network, address and paths.
 services:
   unifi:
-    image: ghcr.io/jacobalberty/uos-docker:6.0.24      # pin a version; see README for the tag scheme
+    image: ghcr.io/jacobalberty/uos-docker:6           # major version; see README for the tag scheme
     restart: unless-stopped
     # systemd runs as PID 1 inside the container and needs these:
     cgroup: host
