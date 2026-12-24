@@ -6,12 +6,14 @@
 # ghcr.io/<owner>/uosserver-assets:<version>, published by .github/workflows/assets.yml.
 # This layer only adapts it to run under Docker; docker-entrypoint.sh hands over to Ubiquiti's
 # own entrypoint.
+# Both versions are required (uos-version.env, migration-assets.env). The `set-...` tags below do
+# not exist: they keep the FROM lines valid and name the missing build arg when one is not passed.
 ARG UOS_VERSION
 ARG ASSETS_VERSION
 ARG ASSETS_IMAGE=ghcr.io/jacobalberty/uosserver-assets
-FROM ${ASSETS_IMAGE}:${ASSETS_VERSION} AS assets
+FROM ${ASSETS_IMAGE}:${ASSETS_VERSION:-set-ASSETS_VERSION} AS assets
 
-FROM ghcr.io/jacobalberty/uosserver:${UOS_VERSION}
+FROM ghcr.io/jacobalberty/uosserver:${UOS_VERSION:-set-UOS_VERSION}
 
 # Repeat the ARG: build args do not carry across FROM.
 ARG UOS_VERSION
