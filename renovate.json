@@ -21,6 +21,13 @@
         "dockerfile"
       ],
       "enabled": false
+    },
+    {
+      "description": "compose.example.yaml tracks our own major tag; .github/scripts/uos-updater.py bumps it with the UniFi OS version",
+      "matchPackageNames": [
+        "ghcr.io/jacobalberty/uos-docker"
+      ],
+      "enabled": false
     }
   ]
 }

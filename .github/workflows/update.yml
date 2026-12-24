@@ -33,7 +33,7 @@ jobs:
           title: "Update UniFi OS Server to ${{ steps.update.outputs.version }}"
           commit-message: "Update UniFi OS Server to ${{ steps.update.outputs.version }}"
           body: |
-            Automated update of `uos-version.env` from Ubiquiti's firmware API.
+            Automated update of `uos-version.env` (and the image tag in `compose.example.yaml`) from Ubiquiti's firmware API.
 
             - Version: **${{ steps.update.outputs.version }}**
             - On merge, `publish.yml` extracts the new `uosserver` base image and publishes
