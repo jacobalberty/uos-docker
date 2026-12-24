@@ -34,6 +34,16 @@ STOPSIGNAL SIGRTMIN+3
 RUN systemctl mask getty.target getty@.service serial-getty@.service \
         console-getty.service container-getty@.service
 
+# Debian 13 moved the old zone names (US/Central, ...) to tzdata-legacy. PostgreSQL refuses to
+# start when its config, written by 5.x from TZ, still names one. Ubiquiti's dpkg hooks need a
+# running journal, so set them aside for the install.
+RUN mkdir /tmp/dpkg-hooks \
+    && mv /etc/dpkg/dpkg.cfg.d/*-ubnt-dpkg-* /tmp/dpkg-hooks/ \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tzdata-legacy \
+    && mv /tmp/dpkg-hooks/* /etc/dpkg/dpkg.cfg.d/ \
+    && rm -rf /tmp/dpkg-hooks /var/lib/apt/lists/*
+
 COPY --from=assets /migrate60/ /usr/lib/uos-docker/migrate60/
 COPY systemd/unifi.service.d/ /etc/systemd/system/unifi.service.d/
 COPY systemd/system/ /etc/systemd/system/

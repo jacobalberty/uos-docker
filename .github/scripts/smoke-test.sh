@@ -12,7 +12,8 @@
 # After the first healthy boot, markers are written to the Network app's MongoDB (in a database of
 # their own: on a console that is not set up, the Network app clears its own on start) and Postgres;
 # every later boot must still have them and the inform address (UOS_SYSTEM_IP), so an upgrade that
-# loses or orphans data fails. On failure the container's logs, failed units and journal are printed.
+# loses or orphans data fails. PostgreSQL's config is also given an old zone name (US/Central),
+# as 5.x installs may have, which later boots must accept. On failure the container's logs, failed units and journal are printed.
 set -euo pipefail
 
 image=${1:?usage: smoke-test.sh <image> [<seed-image>]}
@@ -75,6 +76,15 @@ write_markers() {
   in_container mongo --quiet --port 27117 uosdocker_smoke --eval "db.marker.insert({marker: '$marker'})" >/dev/null
   in_container runuser -u postgres -- psql -qc "CREATE TABLE uosdocker_smoke AS SELECT '$marker'::text AS marker"
   echo "wrote data markers"
+}
+
+# Like an install first set up on 5.x with an old zone name in TZ: PostgreSQL's config keeps it,
+# and every later boot must still start with it.
+use_legacy_timezone() {
+  local conf
+  conf=$(in_container runuser -u postgres -- psql -tAc 'SHOW config_file')
+  in_container sed -i -E "s#^(log_timezone|timezone) *=.*#\1 = 'US/Central'#" "$conf"
+  echo "set PostgreSQL to the old zone name US/Central"
 }
 
 check_markers() {
@@ -146,7 +156,7 @@ if [ -n "$seed" ]; then
   SECONDS=0
   echo "--- seed state: $seed"
   start "$seed"
-  if wait_healthy && write_markers; then
+  if wait_healthy && write_markers && use_legacy_timezone; then
     stop
     seeded=yes
   else
@@ -161,6 +171,7 @@ if [ -n "$seeded" ]; then
   check_markers || { diagnose; exit 1; }
 else
   write_markers
+  use_legacy_timezone
 fi
 stop
 boot "$image" "restart on existing state"
